@@ -197,6 +197,17 @@ export interface GuardSnapshot {
   frozen: FrozenSession[];
 }
 
+/**
+ * Idle shutdown's settings: whether a Host shuts down an Agent session's agent after it has had no
+ * action for `days` (nothing typed, no turn run, no question answered). From `idle_state` /
+ * `idle_set`. The Tab and its shell stay.
+ */
+export interface IdleSnapshot {
+  on: boolean;
+  /** Days without action before the agent is shut down (1..30). */
+  days: number;
+}
+
 /** One usage limit of one coding agent, e.g. Claude Code's 5-hour window. */
 export interface UsageWindow {
   /** Short name for the window, one per bar: "5h", "Week", "Fable wk" (one model's week). */

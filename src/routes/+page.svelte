@@ -16,6 +16,7 @@
   import { initUsageSettings } from "$lib/panel/usage/settings.svelte";
   import { initCaffeinate } from "$lib/tray/caffeinate.svelte";
   import { initMemoryGuard, setVisibleSession } from "$lib/guard/memoryGuard.svelte";
+  import { initIdleShutdown } from "$lib/idle/idleShutdown.svelte";
   import { activitySettings, initActivitySettings } from "$lib/panel/activity/settings.svelte";
   import { watch as watchActivity } from "$lib/panel/activity/activity.svelte";
   import { onMenuSettings, setDockBadge } from "$lib/ipc";
@@ -44,6 +45,7 @@
     void initHotkeys();
     void initUsageSettings();
     void initActivitySettings();
+    void initIdleShutdown();
     const stopShortcuts = initShortcuts();
     const stopDropGuard = initDropGuard();
     const stopCaffeinate = initCaffeinate();

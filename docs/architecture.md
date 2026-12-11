@@ -8,7 +8,7 @@ names the ticket; the user may revise it there. Vocabulary: `CONTEXT.md`.
 
 | Side | Owns | Never does |
 |---|---|---|
-| The core (`src-tauri/core`, Rust) | Sessions (ptys, shells), facts about Sessions (Foreground process, Agent session, cwd, git, the OSC title and BELs read in the output, Agent status), the layout (Groups, Tabs, order, custom Titles, each Tab's last cwd and Session, linked Tabs, the active Tab; `layout.json`), Memory Guard, Resume, the Remote server and the Host protocol it serves | Knows nothing about automatic Titles or Unread (a client's); never names Tauri |
+| The core (`src-tauri/core`, Rust) | Sessions (ptys, shells), facts about Sessions (Foreground process, Agent session, cwd, git, the OSC title and BELs read in the output, Agent status), the layout (Groups, Tabs, order, custom Titles, each Tab's last cwd and Session, linked Tabs, the active Tab; `layout.json`), Memory Guard, Idle shutdown, Resume, the Remote server and the Host protocol it serves | Knows nothing about automatic Titles or Unread (a client's); never names Tauri |
 | The app (`src-tauri/src`, Rust + Tauri) | The window, the menu, the IPC commands, Caffeinate, file drops; links the core as the local Host | - |
 | `sidebar-termd` (`src-tauri/daemon`, Rust) | The headless Host: links the core, serves it over Remote, runs under systemd | Never needs a display |
 | Webview (`src`) | A mirror of this Mac's layout and of every Host's Session facts (the local Host's in process, each paired Host's over the Host protocol, which also fills in the linked Tabs), and what is presentation: the Tab in view, sidebar width and visibility, the Panel, automatic Titles, Unread, drag-and-drop, the close-Tab confirmation (`settings.json`, section `sidebar`), which Hosts it is paired with (section `hosts`); xterm.js Terminals; all UI | Never shells out or reads the filesystem; never changes a layout except through its Host's commands; never derives Agent status itself |
@@ -43,12 +43,14 @@ A Session is spawned by the Host as its Tab is made; the webview *attaches* its 
 | `guard_visible` | `sessionId: SessionId \| null` | - (the Session in view: never frozen, thawed if frozen) |
 | `guard_freeze` | `sessionId` | `GuardSnapshot` (freeze a Session by hand, Memory Guard on or not; an error for the Session in view) |
 | `guard_thaw` | `sessionId` | `GuardSnapshot` (thaw a Session without going to its Tab; spares it like going to it) |
+| `idle_state` | - | `IdleSnapshot`: Idle shutdown's settings (on, and the limit in days) |
+| `idle_set` | `on: boolean, days: number` | `IdleSnapshot` (turn Idle shutdown on or off and set its limit, clamped to 1..30 days; see "Idle shutdown") |
 | `usage_watch` | `on: boolean, agents: AgentKind[]` | - (start, change the agents of, or stop reading Usage) |
 | `caffeinate_state` | - | `boolean`: whether Caffeinate is on |
 | `caffeinate_set` | `on: boolean` | `boolean`: whether Caffeinate is on now |
 | `resume_leftover` | - | `ResumeEntry[]`: what earlier runs left running, not yet resumed or dismissed (see "Resume") |
 | `resume_forget` | `keys: string[]` | - (drop leftover entries: resumed, dismissed, or their Tab is gone) |
-| `settings_load` / `settings_save` | `settings: json` | opaque JSON blob in the app data dir; one section per owner (`hotkeys`, `usage`, `activity`, `memoryGuard`, `sidebar`, `hosts`), merged by `src/lib/settings/store.ts` |
+| `settings_load` / `settings_save` | `settings: json` | opaque JSON blob in the app data dir; one section per owner (`hotkeys`, `usage`, `activity`, `memoryGuard`, `idleShutdown`, `sidebar`, `hosts`), merged by `src/lib/settings/store.ts` |
 | `handoff_probe` | `sessionId` | `HandoffProbe \| null`: what moving the Tab to another Host needs (async: runs `git`): fresh `SessionInfo`, the Resume entry, the Claude Code conversation running in it with its files located (`ClaudeConversation`), the checkout's `GitStatus`; null for a Session that is gone (see "Handoff") |
 | `handoff_conversation_read` | `conversation: ClaudeConversation` | `ConversationFiles`: the transcript's text and the memory files, once the transcript has stopped changing (call after the Session is killed) |
 | `handoff_conversation_forget` | `conversation: ClaudeConversation` | - (delete this Mac's copy of the transcript, once the Host has it; only ever a `projects/<key>/<id>.jsonl` file) |
@@ -136,6 +138,11 @@ answers it (see "Host daemon" for the daemon's answer).
 - `guard.rs` — `Guard`: Memory Guard's policy and the SIGSTOP / SIGCONT of a Session's process
   tree (listed, with start times, by `activity.rs`'s OS module); `frozen.json` for thawing after a
   crash (see "Tray").
+- `idle.rs` — `Idle`: Idle shutdown's policy (pure, `decide`) and the thread that runs it every
+  minute over the layout's facts and the taps' last input, sending SIGTERM then SIGKILL to the
+  Foreground job of an agent idle past the limit and noting it in the feed (see "Idle
+  shutdown"). Both binaries start it; the app sets it from Settings, the daemon from
+  `--idle-days`.
 - `usage.rs` — `Usage`: thread idle until watched, then every 5 s reads the chosen agents' usage
   limits (Claude Code's only when its schedule is due, every 10 min, backing off on a 429; its
   last answer in `usage.json`) and emits `usage` on change (see "Panel"). App-only: the daemon
@@ -203,7 +210,7 @@ answers it (see "Host daemon" for the daemon's answer).
   `src/lib/hotkeys.svelte.ts` — the live bindings (persisted overrides); `src/lib/shortcuts.ts` —
   the window listener that dispatches them.
 - `src/lib/settings/*` — the Settings page, shown over the Terminal: its categories
-  (`categories.ts`: Appearance, Usage agents, Remote, Hosts, Memory, Hotkeys) listed down the
+  (`categories.ts`: Appearance, Usage agents, Remote, Hosts, Memory, Agents, Hotkeys) listed down the
   left, the selected one's section (`XxxSection.svelte`) in the pane beside them, all styled by
   `settings.css`; the settings blob's per-section store (`store.ts`); `HostsSection.svelte`
   pairs with a Host, lists the paired ones and sets each one's Checkout root and repo overrides
@@ -224,6 +231,9 @@ answers it (see "Host daemon" for the daemon's answer).
   button) and the Memory Guard button.
 - `src/lib/guard/*` — Memory Guard's state mirror, settings and visible-Session reporting
   (`memoryGuard.svelte.ts`) and pure rules (`model.ts`).
+- `src/lib/idle/*` — Idle shutdown's settings mirror (`idleShutdown.svelte.ts`: the
+  `idleShutdown` section, pushed to the core at startup as Memory Guard's is) and pure rules
+  (`model.ts`: the limits on offer). The Settings section is `src/lib/settings/AgentsSection.svelte`.
 - `src/lib/resume/*` — the Resume banner (`ResumeBanner.svelte`), its state and actions
   (`resume.svelte.ts`) and the pure rule for what to type (`model.ts`).
 - `src/lib/handoff/*` — Handoff: the flows for "New Tab on Host" and "Move Tab to Host"
@@ -501,6 +511,41 @@ and never types into one that is not at its prompt: that row stays, marked Busy.
 dropped once its Tab closes or becomes an Agent session (resumed by hand). Other jobs do not
 count, since shell startup files run commands too.
 
+## Idle shutdown
+
+A Host shuts down an Agent session's agent once it has had no action for the idle limit, two
+days unless set otherwise (ADR 0008; `core/src/idle.rs`). Agents left at their prompt pile up:
+each holds a few hundred MB and a conversation nobody will come back to. The Tab and its shell
+stay, so nothing of the user's layout is touched; what to do about Tabs left at a prompt is a
+later decision.
+
+- **Action** is what the Host already keeps: the last change of the Session's Agent status
+  (`SessionInfo.history`: the agent started, ran a turn, asked or was answered) and the last
+  input written to the Session (the taps note every `write`, from the Mac's Terminal, a phone,
+  Resume, or a Terminal's own reply to the program). An agent whose status is Running is never
+  idle. A question nobody answered counts as idle: the user never acted. Idle time is wall time
+  (epoch ms), so a Mac asleep for a day counts the day.
+- **Every minute** the policy reads the layout's facts and decides. Past the limit: SIGTERM to
+  the Session's Foreground process group, as Ctrl-C sends SIGINT (the agent and what it
+  spawned; Claude Code exits cleanly on it). A minute later, if the same job is still the
+  foreground, SIGKILL. A job that took its place meanwhile is left alone. The shell takes the
+  tty back and shows its prompt; the webview marks the Tab as its agent having left (the
+  check icon, Unread) as for any agent that exits in the background.
+- **The feed** gets a line from the Host, kind `idle`: `Shut down after 2 days idle · claude
+  --resume <id> …`, the Resume line read before the signal (none for Codex and Gemini). The
+  daemon logs the same.
+- A Session Memory Guard froze is thawed first (the app's `before` hook, as before a kill): a
+  stopped process takes no signal. Nothing is written to disk.
+- **Settings**: the `idleShutdown` section (`on`, `days`; defaults on, 2) is pushed to the core at
+  startup (`idle_set`), as Memory Guard's is; the Settings page's Agents category sets it (1 to
+  14 days on offer, the core clamps to 1..30). The daemon takes `--idle-days <n>` (0 turns it
+  off) and is on at 2 days without it. Each Host runs the policy for its own Sessions: a linked
+  Tab's agent is shut down by its Host under that Host's setting, and the Mac learns of it as of
+  any change there.
+- **Known limits**: a Claude Code without a title prefix (tmux, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE`)
+  reads Running on any output for 3 s, so a periodic redraw would reset its clock; a Terminal
+  answering a query the program sends counts as input. Both only delay a shutdown.
+
 ## Journal
 
 How much agent time each repo and branch on a Host had, hour by hour, kept on disk so Rewind
@@ -775,8 +820,8 @@ Tailscale Serve to publish it. Clients get its layout and every Session's facts 
 included) in `hello` and on every change, and drive it with the same commands as the app. `--port`
 changes the port and keeps it in `remote.json`; `--web-root` names the built phone page (`pnpm
 build`'s `build/`; default `<data dir>/web`, and without it `/m` is 404 while pairing and `/ws`
-still work); `--pair` starts a pairing at launch and prints its code and link; SIGUSR1 starts
-one at any time, so on a headless box `systemctl --user kill --kill-whom=main -s USR1 sidebar-termd`
+still work); `--pair` starts a pairing at launch and prints its code and link; `--idle-days <n>`
+sets Idle shutdown's limit (2 without it; 0 turns it off); SIGUSR1 starts one at any time, so on a headless box `systemctl --user kill --kill-whom=main -s USR1 sidebar-termd`
 puts a code in the journal. `--kill-whom=main` matters: without it systemd signals every process
 in the unit's cgroup, every Session's shell and agent included, and SIGUSR1 kills them. It logs to stderr (each layout change in one line). On SIGTERM (or SIGINT) it
 writes the layout, records Resume entries a last time and hangs up every Session, as the app does

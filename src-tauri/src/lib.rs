@@ -10,11 +10,12 @@ mod host;
 
 use host::AppHost;
 use sidebar_term_core::agents::Agents;
+use sidebar_term_core::idle::{self, Idle};
 use sidebar_term_core::journal::{self, Journal};
 use sidebar_term_core::layout::{Layout, TabNew};
 use sidebar_term_core::model::{
     AgentEvent, AgentKind, ClaudeConversation, ConversationFiles, Group, GuardSnapshot, HandoffProbe,
-    LayoutSnapshot, LinkedHost, Pairing, RemoteSnapshot, ResumeEntry, SessionId, SessionInfo, Tab,
+    IdleSnapshot, LayoutSnapshot, LinkedHost, Pairing, RemoteSnapshot, ResumeEntry, SessionId, SessionInfo, Tab,
     TabLink,
     EVENT_CAFFEINATE, EVENT_MEMORY_GUARD, EVENT_MENU_SETTINGS,
 };
@@ -163,6 +164,18 @@ fn guard_freeze(
 #[tauri::command]
 fn guard_thaw(guard: State<'_, guard::Guard>, session_id: SessionId) -> GuardSnapshot {
     guard.thaw(session_id)
+}
+
+/// Idle shutdown's settings.
+#[tauri::command]
+fn idle_state(idle: State<'_, Arc<Idle>>) -> IdleSnapshot {
+    idle.snapshot()
+}
+
+/// Turn Idle shutdown on or off and set its limit in days (clamped to 1..=30).
+#[tauri::command]
+fn idle_set(idle: State<'_, Arc<Idle>>, on: bool, days: u8) -> IdleSnapshot {
+    idle.set(on, days)
 }
 
 /// Start (or change the agents of) or stop reading Usage; while on, `usage` fires on each change.
@@ -562,6 +575,12 @@ pub fn run() {
                     .record(resume::entries(&targets));
             });
             app.manage(usage::spawn(events.clone(), &*host.paths));
+            // Idle shutdown: an agent with no action for the limit is shut down; its Tab stays.
+            // A Session Memory Guard froze is thawed first, so the signal reaches it.
+            let for_thaw = handle.clone();
+            let idle = Arc::new(Idle::open(Box::new(move |id| for_thaw.state::<guard::Guard>().release(id))));
+            app.manage(idle.clone());
+            idle::spawn(idle, sessions.clone(), layout.clone(), agents.clone());
             let remote_file = store::path(&*host.paths, store::REMOTE)
                 .inspect_err(|e| eprintln!("remote: no app data dir ({e}); pairings not persisted"))
                 .ok();
@@ -610,6 +629,8 @@ pub fn run() {
             guard_visible,
             guard_freeze,
             guard_thaw,
+            idle_state,
+            idle_set,
             usage_watch,
             caffeinate_state,
             caffeinate_set,

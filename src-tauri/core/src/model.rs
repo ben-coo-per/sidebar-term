@@ -300,6 +300,16 @@ pub struct GuardSnapshot {
     pub frozen: Vec<FrozenSession>,
 }
 
+/// Idle shutdown's settings (`idle.rs`): whether a Host shuts down an Agent session's agent
+/// after it has had no action for `days`. Payload of `idle_state` and `idle_set`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdleSnapshot {
+    pub on: bool,
+    /// Days without action before the agent is shut down.
+    pub days: u8,
+}
+
 /// One usage limit of one coding agent, e.g. Claude Code's 5-hour window.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

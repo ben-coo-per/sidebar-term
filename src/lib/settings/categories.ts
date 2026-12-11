@@ -7,6 +7,7 @@ import UsageSection from "./UsageSection.svelte";
 import RemoteSection from "./RemoteSection.svelte";
 import HostsSection from "./HostsSection.svelte";
 import MemorySection from "./MemorySection.svelte";
+import AgentsSection from "./AgentsSection.svelte";
 import HotkeysSection from "./HotkeysSection.svelte";
 
 export interface Category {
@@ -24,6 +25,7 @@ export const CATEGORIES = [
   { id: "remote", label: "Remote", component: RemoteSection },
   { id: "hosts", label: "Hosts", component: HostsSection },
   { id: "memory", label: "Memory", component: MemorySection },
+  { id: "agents", label: "Agents", component: AgentsSection },
   { id: "hotkeys", label: "Hotkeys", component: HotkeysSection },
 ] as const satisfies readonly Category[];
 

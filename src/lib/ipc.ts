@@ -29,6 +29,7 @@ import {
   type Pairing,
   type RemoteSnapshot,
   type GuardSnapshot,
+  type IdleSnapshot,
   type ResumeEntry,
   type SessionExit,
   type SessionId,
@@ -285,6 +286,21 @@ export function guardThaw(sessionId: SessionId): Promise<GuardSnapshot> {
 export function onGuard(cb: (snapshot: GuardSnapshot) => void): Promise<UnlistenFn> {
   if (!inTauri) return mock.onGuard(cb);
   return listen<GuardSnapshot>(EVENT_MEMORY_GUARD, (e) => cb(e.payload));
+}
+
+/** Idle shutdown's settings. */
+export function idleState(): Promise<IdleSnapshot> {
+  if (!inTauri) return mock.idleState();
+  return invoke("idle_state");
+}
+
+/**
+ * Turn Idle shutdown on or off and set its limit in days (1..30): an agent with no action for
+ * that long is shut down by its Host, and its Tab stays. Resolves to the new settings.
+ */
+export function setIdle(on: boolean, days: number): Promise<IdleSnapshot> {
+  if (!inTauri) return mock.setIdle(on, days);
+  return invoke("idle_set", { on, days });
 }
 
 /**

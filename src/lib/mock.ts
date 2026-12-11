@@ -52,6 +52,7 @@ import type {
   Pairing,
   RemoteSnapshot,
   GuardSnapshot,
+  IdleSnapshot,
   ResumeEntry,
   SessionExit,
   SessionId,
@@ -1159,6 +1160,19 @@ export async function guardThaw(sessionId: SessionId): Promise<GuardSnapshot> {
 export async function onGuard(cb: (g: GuardSnapshot) => void) {
   guardCbs.add(cb);
   return () => void guardCbs.delete(cb);
+}
+
+// --- Idle shutdown: only the settings; no fake agent is ever idle for days ----------------------
+
+let idle: IdleSnapshot = { on: true, days: 2 };
+
+export async function idleState(): Promise<IdleSnapshot> {
+  return { ...idle };
+}
+
+export async function setIdle(on: boolean, days: number): Promise<IdleSnapshot> {
+  idle = { on, days: Math.min(30, Math.max(1, Math.round(days))) };
+  return { ...idle };
 }
 
 // --- Settings: localStorage; a fake paired Host is seeded until the user removes it -------------

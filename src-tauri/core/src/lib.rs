@@ -1,6 +1,6 @@
 //! The sidebar-term core (ADR 0002): what a Host runs. Sessions (ptys) and the facts about them,
-//! the layout (Groups, Tabs, the active Tab), Memory Guard, Resume, and the Remote server phones
-//! connect to. One library linked into two binaries: the Mac app (`src-tauri/src/lib.rs`, Tauri)
+//! the layout (Groups, Tabs, the active Tab), Memory Guard, Idle shutdown, Resume, and the Remote
+//! server phones connect to. One library linked into two binaries: the Mac app (`src-tauri/src/lib.rs`, Tauri)
 //! and `sidebar-termd` (`daemon/`, headless). See docs/architecture.md "Host daemon".
 //!
 //! Nothing here names Tauri. What the core needs from its binary comes through [`host`]: an
@@ -16,6 +16,7 @@ pub mod detect;
 pub mod guard;
 pub mod handoff;
 pub mod host;
+pub mod idle;
 pub mod journal;
 pub mod layout;
 pub mod model;

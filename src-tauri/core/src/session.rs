@@ -184,8 +184,24 @@ impl SessionManager {
         Ok(id)
     }
 
+    /// Queue `data` for the Session, and note when it was typed (Idle shutdown counts input as
+    /// action: `idle.rs`).
     pub fn write(&self, id: SessionId, data: &[u8]) -> Result<(), String> {
-        self.host.write(id, data)
+        self.host.write(id, data)?;
+        self.taps.input(id, crate::agents::now_ms());
+        Ok(())
+    }
+
+    /// When input was last written to a live Session, epoch ms; `None` before the first.
+    pub fn last_input_at(&self, id: SessionId) -> Option<u64> {
+        self.taps.last_input_at(id)
+    }
+
+    /// Signal the Session's Foreground process group when it is a job, not the shell itself
+    /// (as Ctrl-C does with SIGINT). With `only`, the group must be that one: a job that took
+    /// its place is left alone. Returns the group signalled; `None` when there was none to.
+    pub fn signal_foreground(&self, id: SessionId, sig: libc::c_int, only: Option<i32>) -> Result<Option<i32>, String> {
+        self.host.signal_foreground(id, sig, only)
     }
 
     /// Size the pty, and tell whoever shows the Session when the size is another: Remote's
@@ -726,6 +742,30 @@ impl PtyHost {
         Ok(())
     }
 
+    /// Signal the tty's foreground process group when it is not the shell's own (a job): what
+    /// the terminal does with SIGINT on Ctrl-C. With `only`, the group must be that one. The
+    /// shell is held unreaped meanwhile, so the group read is its tty's. Returns the group
+    /// signalled, or `None` when the shell holds the tty (nothing to signal) or the job is
+    /// another than `only`.
+    pub fn signal_foreground(&self, id: SessionId, sig: libc::c_int, only: Option<i32>) -> Result<Option<i32>, String> {
+        let s = self.require(id)?;
+        let p = lock(&s.proc);
+        if p.exit.is_some() {
+            return Ok(None);
+        }
+        let Some(fg) = s.fg_pgid().filter(|&fg| fg != s.shell_pid) else {
+            return Ok(None);
+        };
+        if only.is_some_and(|o| o != fg) {
+            return Ok(None);
+        }
+        // SAFETY: plain syscall on the tty's current foreground group, read just now.
+        if unsafe { libc::killpg(fg, sig) } != 0 {
+            return Err(format!("signal {sig} to group {fg}: {}", io::Error::last_os_error()));
+        }
+        Ok(Some(fg))
+    }
+
     /// Only the registry lock is held, and only across one `tcgetpgrp` ioctl per Session.
     pub fn probe_targets(&self) -> Vec<ProbeTarget> {
         let sessions = lock(&self.registry.sessions);
@@ -1215,6 +1255,43 @@ mod tests {
         );
     }
 
+    /// Idle shutdown's way of ending a job: the foreground group gets the signal, never the
+    /// shell, and a group other than the one expected is left alone.
+    #[test]
+    fn signal_foreground_hits_the_job_and_only_the_job_expected() {
+        // `sh -i` on a pty runs with job control, so a job gets its own process group.
+        let cwd = std::env::temp_dir();
+        let spec = SpawnSpec {
+            argv: vec!["/bin/sh".into(), "-i".into()],
+            env: session_env(std::env::vars_os(), Path::new("/bin/sh"), &cwd),
+            cwd,
+            cols: 80,
+            rows: 24,
+        };
+        let p = Pty::start(spec);
+        p.send("echo READY_$((6*7))\r");
+        assert!(p.wait_for("READY_42", T), "{}", p.text());
+        let shell = p.target().shell_pid;
+        assert_eq!(p.host.signal_foreground(p.id, libc::SIGTERM, None).unwrap(), None, "the shell holds the tty: nothing to signal");
+
+        p.send("sleep 30\r");
+        assert!(
+            wait_until(Duration::from_secs(5), || matches!(p.target().fg_pgid, Some(g) if g != shell)),
+            "fg pgid never left the shell"
+        );
+        let fg = p.target().fg_pgid.unwrap();
+        assert_eq!(p.host.signal_foreground(p.id, libc::SIGTERM, Some(fg + 1)).unwrap(), None, "another job than expected");
+        assert_eq!(p.target().fg_pgid, Some(fg), "still running");
+        assert_eq!(p.host.signal_foreground(p.id, libc::SIGTERM, Some(fg)).unwrap(), Some(fg));
+        assert!(
+            wait_until(Duration::from_secs(5), || p.target().fg_pgid == Some(shell)),
+            "the job did not end: {}",
+            p.text()
+        );
+        assert!(p.host.probe_target(p.id).is_some(), "the shell lives on");
+        assert!(p.host.signal_foreground(99, libc::SIGTERM, None).is_err(), "no such Session");
+    }
+
     /// The glue to the binary: output reaches the Session's sink and its tap, the exit reaches
     /// the Host's events, and the Resume key follows the Session's life.
     #[test]
@@ -1237,7 +1314,9 @@ mod tests {
             .expect("spawn");
         assert_eq!(manager.keyed_targets().len(), 1, "a keyed Session is a Resume target");
 
+        assert_eq!(manager.last_input_at(id), None, "nothing typed yet");
         manager.write(id, b"echo SINK_$((6*7))\r").unwrap();
+        assert!(manager.last_input_at(id).is_some(), "typing is noted (Idle shutdown counts it as action)");
         let seen = |needle: &str| {
             String::from_utf8_lossy(&lock(&out)).contains(needle)
         };

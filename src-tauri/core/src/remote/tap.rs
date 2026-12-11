@@ -173,6 +173,8 @@ struct Tap {
     rows: u16,
     subs: Vec<Subscriber>,
     scanner: Scanner,
+    /// When input was last written to the Session, epoch ms (`idle.rs` reads it).
+    input_at: Option<u64>,
 }
 
 struct Subscriber {
@@ -218,6 +220,18 @@ impl Taps {
     /// What the Host read in a live Session's output: its title, BELs, when output last came.
     pub fn marks(&self, id: SessionId) -> Option<Marks> {
         lock(&self.taps).get(&id).map(|t| t.scanner.marks().clone())
+    }
+
+    /// Input was written to the Session (by whichever client) at `now`, epoch ms.
+    pub fn input(&self, id: SessionId, now: u64) {
+        if let Some(tap) = lock(&self.taps).get_mut(&id) {
+            tap.input_at = Some(now);
+        }
+    }
+
+    /// When input was last written to a live Session, epoch ms; `None` before the first.
+    pub fn last_input_at(&self, id: SessionId) -> Option<u64> {
+        lock(&self.taps).get(&id).and_then(|t| t.input_at)
     }
 
     /// How many subscribers a live Session has (0 for none, or no such Session).

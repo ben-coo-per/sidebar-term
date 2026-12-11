@@ -11,13 +11,15 @@
 //!
 //! Flags: `--data-dir <dir>` (default: see [`default_data_dir`]), `--port <n>` (kept in
 //! `remote.json`), `--web-root <dir>` (the built phone page, `pnpm build`'s `build/`; default
-//! `<data dir>/web`), `--pair` (start a pairing at launch and print its code). SIGUSR1 starts a
+//! `<data dir>/web`), `--pair` (start a pairing at launch and print its code), `--idle-days <n>`
+//! (Idle shutdown's limit, 2 unless given; 0 turns it off). SIGUSR1 starts a
 //! pairing at any time: `systemctl --user kill --kill-whom=main -s USR1 sidebar-termd` (without
 //! `--kill-whom=main` the signal reaches every Session's processes and kills them), then read the
 //! code in the journal. Everything is logged to stderr.
 
 use sidebar_term_core::agents::Agents;
 use sidebar_term_core::host::{Asset, Assets, Events, Host, Paths};
+use sidebar_term_core::idle::{self, Idle};
 use sidebar_term_core::journal::{self, Journal};
 use sidebar_term_core::layout::Layout;
 use sidebar_term_core::model::{
@@ -38,12 +40,13 @@ use tokio::sync::broadcast;
 const APP_IDENTIFIER: &str = "com.bencooper.sidebarterm";
 
 const USAGE: &str = "\
-usage: sidebar-termd [--data-dir <dir>] [--port <n>] [--web-root <dir>] [--pair]
+usage: sidebar-termd [--data-dir <dir>] [--port <n>] [--web-root <dir>] [--pair] [--idle-days <n>]
 
   --data-dir <dir>   where the Host keeps remote.json, resume.json, ... (default: see README)
   --port <n>         the port the Remote server binds on 127.0.0.1; kept in remote.json
   --web-root <dir>   the built phone page (pnpm build's build/); default <data dir>/web
   --pair             start a pairing at launch and print its code (SIGUSR1 does it any time)
+  --idle-days <n>    shut down an agent idle this many days (default 2; 0 never)
   --help, --version";
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -52,6 +55,8 @@ struct Args {
     port: Option<u16>,
     web_root: Option<PathBuf>,
     pair: bool,
+    /// Idle shutdown's limit in days; `Some(0)` turns it off; `None` keeps the default.
+    idle_days: Option<u8>,
     help: bool,
     version: bool,
 }
@@ -71,6 +76,15 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                         .ok()
                         .filter(|p| *p > 0)
                         .ok_or_else(|| format!("--port {raw}: not a port number"))?,
+                );
+            }
+            "--idle-days" => {
+                let raw = value("--idle-days")?;
+                out.idle_days = Some(
+                    raw.parse::<u8>()
+                        .ok()
+                        .filter(|d| *d == 0 || idle::DAYS.contains(d))
+                        .ok_or_else(|| format!("--idle-days {raw}: not a number of days (0..=30)"))?,
                 );
             }
             "--pair" => out.pair = true,
@@ -377,6 +391,19 @@ fn main() {
     );
     let (for_recorder, recorder) = (sessions.clone(), resume.clone());
     resume::spawn(move || recorder.record(resume::entries(&for_recorder.keyed_targets())));
+    // Idle shutdown: an agent with no action for the limit is shut down; its Tab stays.
+    let idle = Arc::new(Idle::open(Box::new(|_| {})));
+    if let Some(days) = args.idle_days {
+        idle.set(days > 0, days.max(1));
+    }
+    {
+        let snap = idle.snapshot();
+        log(&match snap.on {
+            true => format!("idle shutdown: agents idle {} day(s) are shut down", snap.days),
+            false => "idle shutdown: off".to_owned(),
+        });
+    }
+    idle::spawn(idle, sessions.clone(), layout.clone(), agents.clone());
     let remote_file = store::path(&*host.paths, store::REMOTE)
         .inspect_err(|e| log(&format!("remote: no data dir ({e}); pairings not persisted")))
         .ok();
@@ -429,7 +456,7 @@ mod tests {
     #[test]
     fn flags_parse_and_bad_ones_are_refused() {
         assert_eq!(args(&[]).unwrap(), Args::default());
-        let all = args(&["--data-dir", "/d", "--port", "5000", "--web-root", "/w", "--pair"]).unwrap();
+        let all = args(&["--data-dir", "/d", "--port", "5000", "--web-root", "/w", "--pair", "--idle-days", "3"]).unwrap();
         assert_eq!(
             all,
             Args {
@@ -437,10 +464,14 @@ mod tests {
                 port: Some(5000),
                 web_root: Some("/w".into()),
                 pair: true,
+                idle_days: Some(3),
                 help: false,
                 version: false,
             }
         );
+        assert_eq!(args(&["--idle-days", "0"]).unwrap().idle_days, Some(0));
+        assert!(args(&["--idle-days", "31"]).unwrap_err().contains("not a number of days"));
+        assert!(args(&["--idle-days", "x"]).unwrap_err().contains("not a number of days"));
         assert!(args(&["--help"]).unwrap().help);
         assert!(args(&["-V"]).unwrap().version);
         assert!(args(&["--port"]).unwrap_err().contains("needs a value"));

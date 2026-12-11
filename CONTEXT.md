@@ -68,6 +68,10 @@ _Avoid_: Load balancer, throttle, governor, auto-pause
 A Tab whose Session Memory Guard, or the user from the Tab's context menu, has stopped: every process in it is suspended (SIGSTOP) until it is thawed (SIGCONT). It keeps its memory but uses no CPU and does not grow. Going to it thaws it.
 _Avoid_: Paused (that is flow control), suspended, sleeping
 
+**Idle shutdown**:
+A Host shutting down an Agent session's agent once it has had no action for the idle limit (two days unless Settings, or the daemon's `--idle-days`, say otherwise): nothing typed into it, no turn run, no question asked or answered. The Tab and its shell stay, and the feed says what was shut down and how to resume it. Each Host does it for its own Sessions.
+_Avoid_: Reap, garbage-collect, auto-close (that would close the Tab), timeout, kill (that is a Session's end)
+
 **Resume**:
 Starting again, in the same Tab, what its Session was running when the app last closed (a crash, a quit, a restart to install): a Claude Code conversation (`claude --resume <id>`) or any other command, rerun from its command line. Codex and Gemini conversations are not resumed.
 _Avoid_: Restore, recover, reopen (and not the flow-control resume of a paused Session)

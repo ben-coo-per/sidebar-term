@@ -287,6 +287,12 @@ impl Agents {
         }
     }
 
+    /// A line of the feed from the Host about Session `id`'s agent, not from the agent itself
+    /// (Idle shutdown says what it shut down).
+    pub fn note(&self, id: SessionId, text: String) {
+        self.record(AgentEvent { at: now_ms(), session_id: id, kind: AgentEventKind::Idle, text });
+    }
+
     fn record(&self, event: AgentEvent) {
         {
             let mut state = lock(&self.inner.state);
